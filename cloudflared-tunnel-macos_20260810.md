@@ -40,6 +40,47 @@ Cloudflare 边缘（DNS: codebuddy/jenkins.54715471.xyz → 隧道）
 
 ---
 
+## 二-B、cloudflared tunnel 工作原理（核心概念）
+
+**一句话**：cloudflared 在本地跑个常驻进程，主动和 Cloudflare 边缘维持一条「出站」长连接；公网流量经 Cloudflare 顺着这条连接反向「喂」给本地服务，从而让没有公网 IP 的内网服务也能被外网访问，且**不用开任何入站端口、不用路由器端口映射**。
+
+### 解决什么问题
+机器在 NAT 后（家里/公司局域网），外网直接访问不到。传统方案：找运营商要公网 IP、路由器做端口转发、或自己搭 frp/ngrok 中转。tunnel 的思路是**内网机器主动「拨号」出去连 Cloudflare 边缘，反向借这条已建立的连接把流量引回来**。
+
+### 连接建立与数据流（结合本机配置）
+```
+   手机(公网)              Cloudflare 边缘              Mac(内网)
+      │                       │                           │
+  HTTPS 请求                 │                     ① cloudflared 启动
+  codebuddy.54715471.xyz     │                     主动「出站」连 CF 边缘
+      │ ────────────────►    │                     (默认 quic/UDP 443)
+      │                       │ ◄──── 持久连接 ──────────│
+      │                       │                     ② CF 收到请求,沿这条
+      │                       │                     已有连接「塞」给本地
+      │                       │ ───────────────────► │
+      │                       │                     ③ localhost:50000 (codebuddy)
+      │ ◄────────────────    │ ◄─────────────────── │  响应原路返回
+```
+
+关键点：**连接是内网机器发起的（outbound），不是外网打进来的**。防火墙/NAT 完全不用动——只要 Mac 能正常上外网（连 443），隧道就通。这比端口转发安全：机器上没有对公网开放的监听端口。
+
+### 一次请求的完整路径
+1. 手机访问 `https://codebuddy.54715471.xyz`
+2. DNS 把该域名 CNAME 到隧道（`route dns` 那条记录），请求落到 Cloudflare 边缘
+3. Cloudflare 认出属于 `my-tunnel`，沿已建立的持久连接推给本地 `cloudflared`
+4. `cloudflared` 按 `config.yml` ingress 分流：`codebuddy.54715471.xyz` → `http://localhost:50000`，转发给 codebuddy
+5. 响应原路经 Cloudflare 回手机
+
+### 两层协议（这是本机踩坑的两个独立维度，别混）
+- **传输层协议（quic / http2）**：tunnel ↔ Cloudflare 边缘之间的那层连接。默认 quic（UDP 443），昨天被运营商掐了才短暂切过 http2（第十二节）。
+- **SSL 加密模式（Flexible / Full）**：Cloudflare 边缘 ↔ 源站之间。codebuddy 输入框问题就是必须设 `Full`（边缘到源走 HTTPS，隧道回源本质即 HTTPS；设 Flexible 会明文冲突导致 WS 失败，第八节）。
+
+### Named tunnel vs Quick tunnel
+- **Named（本机用的）**：隧道有固定 ID + 域名 CNAME 持久绑定，`config.yml` 管 ingress，适合长期固定服务，需 `cert.pem` 鉴权。
+- **Quick（`--url http://...`）**：临时随机域名、用完即弃，不用登录，适合临时演示。
+
+---
+
 ## 三、关键文件清单
 
 | 文件 | 作用 |
@@ -56,7 +97,7 @@ Cloudflare 边缘（DNS: codebuddy/jenkins.54715471.xyz → 隧道）
 ```yaml
 tunnel: 58960ddb-a163-4e4f-a7ba-86831cd0dd8f
 credentials-file: /Users/momo/.cloudflared/58960ddb-a163-4e4f-a7ba-86831cd0dd8f.json
-protocol: http2          # 关键：绕开被中间网络掐断的 QUIC，走 TCP 443（见第十二节）
+# 注意：未显式设 protocol，默认 quic 协商（⚠ 不要加 protocol: http2，会破坏 codebuddy WS，见第十二节）
 
 ingress:
   - hostname: codebuddy.54715471.xyz
