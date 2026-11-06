@@ -7,7 +7,7 @@
 | 工具 | 职责 | 你是否必装 |
 |---|---|---|
 | **VSCode** | 写代码、TS/Vue 语言服务、git、格式化 | 主力编辑器 |
-| **微信开发者工具** | 小程序**运行时**：预览、真机调试、性能审计、上传代码包、版本管理入口、后台联调 | **必装，绕不过**（小程序唯一上架通道，除非纯 CI 上传） |
+| **微信开发者工具** | 小程序**运行时**：模拟器、真机调试、性能与体积面板、上传入口 | **本机必装**（预览/调试只有它有）；**上传和送审都有纯 API 路径，CI 机器不用装** → 见 1.5 |
 | **HBuilderX** | DCloud 自家 IDE：内置编译、**App 云打包/证书/wgt 热更新**、uniCloud、可视化 manifest | 只做小程序 → **可以不装**；要做 iOS/Android App → 装上，但仍可只用它的云打包 |
 | **CLI（`@dcloudio/uni-preset-vue` vite 模板）** | 用 npm 驱动编译，产物在 `dist/` | **企业项目 + CI 必选** |
 
@@ -37,7 +37,51 @@ VSCode（编辑） + CLI（编译，npm script） + 微信开发者工具（预�
 | `dbaeumer.vscode-eslint` + `esbenp.prettier-vscode` + `editorconfig` | 规范 |
 | `antfu.iconify` | 图标 |
 
-微信侧：开发者工具「设置 → 安全设置 → 服务端口」打开后，官方有 VSCode 扩展可以把编译/预览/日志面板接进 VSCode（该扩展更新较频繁，装之前确认当前可用性）；不稳定时就直接双开，微信开发者工具只当"运行时 + 上传器"用。
+> **未验证（装之前自己确认）**：网上流传的"微信官方 VSCode 扩展可在 VSCode 里预览/调试小程序"，其可用性与维护状态我没有实测。
+> 但有一条是确定的：**任何 VSCode 集成路径底层都是连本机开发者工具的服务端口**（设置 → 安全设置 → 服务端口），
+> 不存在绕开开发者工具的 VSCode 调试 —— 小程序运行时只有微信提供。想省掉 IDE 窗口只能用它自带的 `cli` 去驱动它：
+> ```bash
+> /Applications/wechatwebdevtools.app/Contents/MacOS/cli open    --project dist/dev/mp-weixin
+> /Applications/wechatwebdevtools.app/Contents/MacOS/cli auto    --project dist/dev/mp-weixin --auto-compile
+> /Applications/wechatwebdevtools.app/Contents/MacOS/cli preview --project dist/build/mp-weixin --qr-format terminal --qr-output qr.png
+> ```
+> `cli login` 建立的是**IDE 登录态**（会过期、会被本机扫码顶掉），所以 CI 上一律用 `miniprogram-ci` 的密钥制，不要用 `cli upload`。
+
+## 1.5 开发者工具到底能不能不装 —— 按环节拆
+
+结论：**本机必装（观测能力只在它里面有），CI 机器上完全不需要。**
+
+| 环节 | 能脱离开发者工具？ | 替代方案 |
+|---|---|---|
+| 编码 / 类型检查 / lint / 格式化 | ✅ | VSCode + `vue-tsc` + ESLint |
+| 本地跑起来看效果（模拟器） | ❌ | 无替代，运行时由 IDE 提供 |
+| 真机调试 2.0（断点连真机） | ❌ | 只能在 IDE 内发起 |
+| AppData / setData 体积分析、代码依赖分析、体验评分 Audits | ❌ | **IDE 独有，CI 拿不到这些数据** |
+| 单元测 / 组件测 | ✅ | `vitest` + `@vue/test-utils`；组件级 `miniprogram-simulate`（jsdom 模拟，非完整运行时） |
+| 构建 | ✅ | `npm run build:mp-weixin` |
+| 上传代码包 | ✅ | `miniprogram-ci`（private.key + node，Linux 可跑） |
+| 预览二维码 | ✅ | `ci.preview` |
+| 体验版二维码 | ✅ | 后台网页，或 openapi `GET /wxa/get_qrcode` |
+| 提交审核 | ✅ | openapi `POST /wxa/submit_audit`（可带 item_list、测试账号信息） |
+| 查审核状态 / 撤回审核 | ✅ | `wxa/get_latest_auditstatus` / `wxa/undocodeaudit` |
+| 发布上线 | ✅ 技术上可行 | `POST /wxa/release`（审核通过后调用即**全量发布**）。强烈建议留人点；灰度走后台分阶段发布 |
+| 后台配置（域名白名单 / 类目 / 隐私指引 / 成员 / 上传密钥 / 错误日志） | ✅ | 微信公众平台**网页**，与 IDE 无关 |
+
+离不开 IDE 的只有三件：**日常改码看效果、真机断点、性能与体积面板**——正好是开发效率里最值钱的部分，所以别指望"纯 VSCode 流"。
+
+### API 侧调用的前置条件（做全自动提审必看）
+
+1. `access_token` 走 `POST /cgi-bin/stable_token`（**别用 `GET /cgi-bin/token`**，后者多实例会互相踢掉），有效期约 2 小时且要自己缓存。
+2. **必须把调用方出口 IP 加进后台「开发设置 → IP 白名单」**，否则取不到 token（报 `40164`）。Jenkins 走代理/NAT 时加的是公网出口 IP。
+3. `AppSecret` 与 `private.key` 同级对待：只放 Jenkins 凭据，不进仓库、不打进日志、不下发到前端。
+4. 提审接口有**每日次数配额**，审核结果只能轮询（无回调）；数值以后台「配额查询」为准。
+5. 审核通过 ≠ 上线：`submit_audit` 通过后仍需 `release`（或人在后台点发布）。**这是唯一真正危险的自动步骤**，我的建议是流水线做到 upload 就停。
+
+### E2E 的唯一硬约束
+
+`@dcloudio/uni-automator` / `miniprogram-automator` 的实现方式是**启动开发者工具并以 `--auto` 驱动它**，而开发者工具只有 Windows/macOS。
+→ 小程序 E2E 必须跑在 mac agent 上，且该机要常驻 GUI + 登录态。性价比远低于 iOS 的 XCUI。
+**建议：小程序侧只做单测 + 包体积门禁，E2E 先不上。**
 
 ## 2. 工程初始化与目录
 
