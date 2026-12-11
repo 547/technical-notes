@@ -1,4 +1,6 @@
 set -e
+# 版本标记：run 日志第一行就能看到脚本是新版还是旧缓存，避免再混淆"改了脚本但没生效"
+echo "SDK-PREP SCRIPT v5 (2026-12-11: CoW SDK+pub-cache, 6c py heredoc 顶格)"
 # 避免 Flutter analytics 在沙箱里写 ~/.dart-tool（home 已重定向到 workspace，这里再显式关掉）
 export FLUTTER_SUPPRESS_ANALYTICS=true
 export PUB_HOSTED_URL=https://pub.flutter-io.cn

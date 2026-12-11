@@ -286,6 +286,12 @@ launchctl print gui/501/com.agentflow.runner
 - 根因：脚本里 `python3 - args <<'PYEOF'` 的 heredoc 体，原文 `import` 行只 3 格前导、其余行 4 格（缩进本身不规整）。`python3 -` 把 heredoc 原样当模块顶层执行，顶层不能缩进 → 报错。之前没触发是因为更早的 run 都卡在 SDK/pub-cache 没走到 6c。
 - 修复：用 `textwrap.dedent` 思路不可靠（原文行缩进不一致），改为**直接重写规整的 Python 体**（顶层顶格、相对 4 格），逻辑不变（解析 test 结果提取失败用例写 baseline）。三个工作流统一，`sh -n` + `py_compile` 全过。
 - 脚本 md5 `e9928205...`。备份 `loopforge-backup/py-indent-fix-2026-12-11/`。导出仍合并为一份 `flutter-sdk-prep.sh`。
+- 教训：只改数据库不够，runner/平台按 task 缓存脚本快照，"从此重跑"旧 run 会复用缓存旧脚本，必须新建 run 才拉最新。
+
+### 11.13 脚本加版本标记 v5（2026-12-11）
+- 在 `flutter-sdk-prep` 脚本 `set -e` 后第一行加 `echo "SDK-PREP SCRIPT v5 (2026-12-11: CoW SDK+pub-cache, 6c py heredoc 顶格)"`，run 日志第一行即可判断拉到的是新版还是旧缓存，杜绝"改了脚本但 run 没生效"的混淆。
+- 三个 Flutter 工作流统一落库，回读确认：版本标记=True、6c 段顶层 import 顶格、`python3` 模拟执行 rc=0。
+- 备份 `loopforge-backup/sdk-prep-script-v5-2026-12-11/`。以后改脚本一律同步 bump 版本号（v5→v6...），改完必须回读+新建 run 验证。
 
 ### 11.10 三份 sdk-prep 脚本统一（2026-12-11）
 - 为什么是三份：脚本内联在工作流节点的 `script` 字段里，节点只有 `script`/`scriptLanguage`，无 `scriptRef`；DB 无共享脚本表。三个 Flutter 工作流是自包含的独立流水线，各自必须带一份完整 SDK 准备脚本——平台数据结构决定，不是有意复制。
