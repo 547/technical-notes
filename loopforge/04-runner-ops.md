@@ -281,6 +281,12 @@ launchctl print gui/501/com.agentflow.runner
 - 三个 Flutter 工作流统一落库，脚本 md5 `baa30ff3...`（含 CoW SDK + CoW pub-cache）。备份 `loopforge-backup/pub-cow-fix-2026-12-11/`。
 - 导出脚本已合并为一份 `flutter-sdk-prep.sh`（旧三份已移回收站）。
 
+### 11.12 测试基线 Python heredoc 缩进错误（exit 1）
+- 现象：`flutter-sdk-prep` 跑到 6c 测试基线段，`python3 -` 读 stdin 的 heredoc 报 `IndentationError: unexpected indent`，`exit status 1`。前两步（SDK/pub CoW、pub get）已全过，这是新暴露的独立 bug。
+- 根因：脚本里 `python3 - args <<'PYEOF'` 的 heredoc 体，原文 `import` 行只 3 格前导、其余行 4 格（缩进本身不规整）。`python3 -` 把 heredoc 原样当模块顶层执行，顶层不能缩进 → 报错。之前没触发是因为更早的 run 都卡在 SDK/pub-cache 没走到 6c。
+- 修复：用 `textwrap.dedent` 思路不可靠（原文行缩进不一致），改为**直接重写规整的 Python 体**（顶层顶格、相对 4 格），逻辑不变（解析 test 结果提取失败用例写 baseline）。三个工作流统一，`sh -n` + `py_compile` 全过。
+- 脚本 md5 `e9928205...`。备份 `loopforge-backup/py-indent-fix-2026-12-11/`。导出仍合并为一份 `flutter-sdk-prep.sh`。
+
 ### 11.10 三份 sdk-prep 脚本统一（2026-12-11）
 - 为什么是三份：脚本内联在工作流节点的 `script` 字段里，节点只有 `script`/`scriptLanguage`，无 `scriptRef`；DB 无共享脚本表。三个 Flutter 工作流是自包含的独立流水线，各自必须带一份完整 SDK 准备脚本——平台数据结构决定，不是有意复制。
 - 差异：`pin-delivery` 与 `pin-issue-fix` 原本 md5 完全相同；`flutter-delivery` 少了代理段（HTTPS/HTTP_PROXY、NO_PROXY、no_proxy、GIT_CONFIG HTTP/1.1）和 wrapper 里的对应 export，其余一致。

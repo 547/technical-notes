@@ -130,29 +130,29 @@ if (cd "$PROJ" && "$ROOT/.agentflow-bin/flutter" test --machine) > "$ROOT/test-b
   echo "测试基线: 全量通过，无存量失败"
 else
   python3 - "$ROOT/test-baseline-raw.json" "$TB" <<'PYEOF'
-    import sys, json, os
-    names = {}
-    suites = {}
-    failed = set()
-    for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
-        s = line.strip()
-        if not s.startswith('{'):
-            continue
-        try:
-            ev = json.loads(s)
-        except ValueError:
-            continue
-        t = ev.get('type')
-        if t == 'suite':
-            suites[ev['suite']['id']] = ev['suite'].get('path', '')
-        elif t == 'testStart':
-            names[ev['test']['id']] = (ev['test'].get('suiteID'), ev['test'].get('name', ''))
-        elif t == 'testDone' and ev.get('result') in ('failure', 'error') and not ev.get('hidden'):
-            sid, nm = names.get(ev.get('testID'), (None, 'test#%s' % ev.get('testID')))
-            failed.add('%s: %s' % (suites.get(sid, '?'), nm))
-    out = sorted(failed)
-    open(sys.argv[2], 'w', encoding='utf-8').write('\n'.join(out) + ('\n' if out else ''))
-    print('测试基线: %d 个存量失败用例' % len(out))
+ import sys, json, os
+names = {}
+suites = {}
+failed = set()
+for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    s = line.strip()
+    if not s.startswith('{'):
+        continue
+    try:
+        ev = json.loads(s)
+    except ValueError:
+        continue
+    t = ev.get('type')
+    if t == 'suite':
+        suites[ev['suite']['id']] = ev['suite'].get('path', '')
+    elif t == 'testStart':
+        names[ev['test']['id']] = (ev['test'].get('suiteID'), ev['test'].get('name', ''))
+    elif t == 'testDone' and ev.get('result') in ('failure', 'error') and not ev.get('hidden'):
+        sid, nm = names.get(ev.get('testID'), (None, 'test#%s' % ev.get('testID')))
+        failed.add('%s: %s' % (suites.get(sid, '?'), nm))
+out = sorted(failed)
+open(sys.argv[2], 'w', encoding='utf-8').write('\n'.join(out) + ('\n' if out else ''))
+print('测试基线: %d 个存量失败用例' % len(out))
 PYEOF
 fi
 
