@@ -299,3 +299,10 @@ launchctl print gui/501/com.agentflow.runner
 - 判断"要不要补代理"：NO_PROXY 已排除 `pub.flutter-io.cn`/`storage.flutter-io.cn`/`.gree.com`/`loopforge.wlab.de5.net`/localhost，国内镜像与内网直连不受影响；代理只对 github 等未排除的外网生效。`flutter pub get` 若含 git 来源依赖会走 github，直连被 GFW 断 HTTP/2（脚本注释已记载该坑），pin 两个工作流正是踩过才补的。补齐无副作用。
 - 处理：以 pin-delivery 的完整脚本为标准，覆盖 flutter-delivery 的 SDK 准备节点。三份现已 md5 全一致（`f747a49dfd8934e82a0f895b204877f7`），含代理 + HTTP/1.1 + CoW。备份/回滚 `loopforge-backup/unify-sdk-prep-2026-12-11/`。
 - 坑：产物断言别直接解析 SQL 文本比对全等——`printf` 脚本里全是单引号，SQL 转义后是 `''`，解析时没还原会误报不一致；改内存断言 + 落库后回读断言。导入后必须独立回读：一次 SSH 回显显示成功但 pipestatus 取错，实际未落库，回读才发现并重放。
+### 11.14 v5 修复其实没修干净：heredoc 首行 1 格前导空格（2026-12-11）
+- 现象：run `run-1796959433636308378` 拉到 v5（banner 在），6b 门禁基线成功打印，但 flutter test 失败后进 6c heredoc，`File "<stdin>", line 1` 报 `IndentationError: unexpected indent`。
+- 排查陷阱：Python 报错显示的出错行**固定带 4 格前导**（报错格式自带），日志里 `    import sys...` 不能证明实际缩进；真正的根因是 heredoc 首行 `import` 前**实际有 1 个空格**。
+- 根因：11.12 重写时首行漏删 1 格前导；11.13 回读断言只查了"非 3 格缩进"，没断言行首完全顶格 → 三个工作流全中。
+- 修复：v6，首行顶格。本地脚本 + DB 三工作流统一 md5 `d41a9b92ff49be42837a25abd3f80ce3`，回读断言升级为：逐行检查 heredoc 体内"顶格行必须真顶格"（`l != l.lstrip()`）+ `ast.parse` 全文可解析。
+- 备份/回滚 `loopforge-backup/py-indent-v6-2026-12-11/`（3 份 before payload + apply/rollback SQL）；v6 经新 run 验证通过后备份已按用户要求移入回收站，回滚 SQL 不再保留。
+- 教训：回读断言要比故障本身更严格——上次失败模式是"缩进"，断言却只针对"3 格"这个具体值；通用断言（任何顶层行不得有前导空白）才能一次修净。

@@ -1,6 +1,6 @@
 set -e
 # 版本标记：run 日志第一行就能看到脚本是新版还是旧缓存，避免再混淆"改了脚本但没生效"
-echo "SDK-PREP SCRIPT v5 (2026-12-11: CoW SDK+pub-cache, 6c py heredoc 顶格)"
+echo "SDK-PREP SCRIPT v6 (2026-12-11: 修复 6c heredoc 首行 1 格前导空格)"
 # 避免 Flutter analytics 在沙箱里写 ~/.dart-tool（home 已重定向到 workspace，这里再显式关掉）
 export FLUTTER_SUPPRESS_ANALYTICS=true
 export PUB_HOSTED_URL=https://pub.flutter-io.cn
@@ -132,7 +132,7 @@ if (cd "$PROJ" && "$ROOT/.agentflow-bin/flutter" test --machine) > "$ROOT/test-b
   echo "测试基线: 全量通过，无存量失败"
 else
   python3 - "$ROOT/test-baseline-raw.json" "$TB" <<'PYEOF'
- import sys, json, os
+import sys, json, os
 names = {}
 suites = {}
 failed = set()
