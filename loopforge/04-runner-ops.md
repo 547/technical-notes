@@ -243,6 +243,47 @@ launchctl print gui/501/com.agentflow.runner
 - 版本解析那行 shell 的嵌套引号（`readlink "${FVM_HOME}/default"`）生成后务必 `sh -n` 检查，第一版少了一个引号导致语法错。
 
 ### 11.5 注意事项
-- 旧 `.agentflow-shared/flutter-sdk/3.47.2`（2.1G）已不再被任何脚本引用，可手动删除释放空间（未自动删，等用户确认）。
 - 已存在 run 的软链指向具体版本目录，不会因 `fvm global` 切版本而漂移；新 run 才按新配置解析（刻意如此，避免切全局版本影响在跑的任务）。
 - 外置盘仍需常插；fvm 的 `versions` / `cache.git` 都在外置盘，拔盘时 sdk-prep 会失败。
+
+### 11.6 老 run 与共享目录清理（2026-12-10 17:30）
+- 唯一老 run（`run-1796630782416680565`，flutter-pin-delivery，succeeded，需求已交付闭环）本地工作区 1.7G 已 trash。
+- 连带清理：`state.json.workspaces/bindings/run-1796630782416680565.root` 绑定标记、整个 `.agentflow-shared/`（旧 SDK 副本 2.1G + pub-cache 中间软链）。这三处是老 run 的唯一引用者，新脚本全部绕开 `.agentflow-shared`。
+- 交付文档（delivery/design/requirement/test-report/mr-body/ac-coverage 等 12 份）先备份到 `loopforge-backup/delivered-run-1796630782416680565-2026-12-10/`，再 trash。
+- 全部用 `trash` 移入回收站（可恢复），非 `rm`；外置盘回收站在 `.Trashes/501/`，可在访达清空彻底释放 ~3.8G。平台 DB 的 succeeded 记录未动。
+
+### 11.7 SDK 版本解析 bug：FVM_HOME 定义在使用之后（2026-12-11）
+- 现象：run `run-1796954394845262855` 的 flutter-sdk-prep 失败 `FATAL: 找不到 Flutter SDK: .../DevCache/fvm/versions/`（版本号为空）。
+- 根因：上一轮把 fallback 改成 `${FVM_HOME}/default` 时，`FVM_HOME="..."` 定义行被放到了 fallback **之后**——那一刻变量为空，`readlink /default` 返回空 → `VER` 空 → 路径只剩 `versions/`。工程无 `.fvm/` 配置时必然踩中；有 `.fvm/fvm_config.json` 的工程不走 fallback 反而正常。
+- 修复：把 `FVM_HOME` 定义移到版本解析之前。三个 Flutter 工作流全中招、全部修复并回读确认（定义位 < 使用位）。此前 sh -n 语法检查通过但抓不到这种"运行时变量未定义"的 bug——教训：变量定义顺序要单独断言，光语法检查不够。
+- 备份/回滚：`loopforge-backup/fvm-home-order-fix-2026-12-11/`（apply.sql / rollback.sql / 3 份 before payload）。
+- 坑：SSH 直连 base64 管道写入多次超时；改为先 `base64 → ssh` 落到跳板机 `/tmp/fvm-fix.sql`，再 `docker cp` 进容器执行，稳定。写完必须独立重连回读。
+
+### 11.8 checkout 慢 ≠ 外置盘慢（2026-12-11）
+- 现象：某 run 从"领取任务"到"启动任务"隔了 7 分钟，怀疑工作区搬外置盘导致。
+- 实证 runner.log：`runner checkout: 克隆仓库 flutter-pin` 第一次全量克隆 203019 对象 / 216 MiB，速度长期 200~900 KiB/s（走代理），耗时 **7m0s**；紧接着第二次克隆（本地缓存命中）仅 **7s**。
+- 结论：慢在网络 clone（缓存未命中），外置盘只负责落地不是瓶颈；本地克隆 7 秒就是证据。之前 1 分钟内是命中了本地仓库缓存。若要提速，应优化 runner 的仓库缓存复用（让 checkout 命中本地缓存），而不是把工作区搬回内置盘。
+
+### 11.9 SDK 软链被 sandbox 拒写 stamp → 改回同卷 CoW 副本（2026-12-11）
+- 现象：run `run-1796955249643790480` 的 flutter-sdk-prep 失败：`.../fvm/versions/3.47.2/bin/internal/update_engine_version.sh: line 71: .../bin/cache/engine.stamp.tmp.70379: Operation not permitted`（还有 engine.realm）。SDK 版本解析已正常（3.47.2 正确），是另一处新问题。
+- 根因：11.6 把 SDK 改成直接软链到 DevCache/fvm 共享目录。flutter 每次启动都会 `readlink` 解析软链成真实路径，然后重写 `bin/cache/engine.stamp` / `engine.realm`（原子 tmp+mv，无条件写）。macos-native sandbox 只允许写 run workspace，DevCache 在工作区外 → 拒写预热无意义（每次都重写）。
+- 无关噪音：`/Users/momo/.rvm/scripts/rvm: line 29: /bin/ps: Operation not permitted` 是 login shell 读 `~/.bash_profile` source rvm、rvm 探测 shell 名调 ps 被 sandbox 拦，只是 stderr 警告，不是失败原因。改 PATH 无效（rvm 靠 source 加载、ps 是被拒绝执行而非找不到）。
+- 修复：SDK 段从 `ln -s "$SRC" "$SDK"` 改回 `cp -ac "$SRC" "$SDK"`（工作区内真实目录）。DevCache/fvm 与 workspace 同在 `/Volumes/SanDiskExtremeSSD` 一个 APFS 卷 → 真 CoW：实测 2.1G 复制 3.7s、df 可用块前后不变（不额外占空间）、写 stamp 成功且源 stamp 不受影响。类 git worktree 共享对象库：每次 run 从 fvm 当前版本克隆，`fvm use`/`global` 切版本下次 run 自动跟随；stamp 改动只分裂极小块。
+- 为什么不是回到旧共享副本：旧方案是在 `.agentflow-shared/flutter-sdk/$VER` 放固定副本再软链，那份在工作区外同样不可写、且要维护锁；同卷 CoW 副本既有可写性又不额外占空间，无需锁。
+- 三个 Flutter 工作流全部修复、回读断言通过（cp -ac 在、无软链、FVM_HOME 定义在前7、pub-cache 保留）。导出脚本：`{内置,外置盘}/Documents/work/codes/technical-notes/loopforge/sdk-prep-{flutter-delivery,flutter-pin-delivery,flutter-pin-issue-fix}.sh`。
+- 备份/回滚：`loopforge-backup/sdk-cow-fix-2026-12-11/`。
+- 待观察：pub-cache 也是软链到 DevCache，若后续 pub get 需要写入（离线模式通常只读）可能踩同类问题；当前未改，避免扩大改动面。
+
+### 11.11 pub-cache 软链踩 sandbox（exit 66）→ 改 CoW
+- 现象：`flutter pub get` 删 `DevCache/pub-cache/git/cache/flutter_boost-...` 旧条目再重拉被 sandbox 拒写，`exit status 66`。软链指向 workspace 外不可写（与 SDK 同类，SDK 已用 CoW 解决）。
+- 修复：脚本 pub-cache 段从 `ln -s "$SHARED_PUB"` 改 `cp -ac "$SHARED_PUB" "$PUB_CACHE"`，同卷 CoW 克隆 4.4G 约 35s、不额外占空间（实测可用块仅降 ~64MB 元数据）、pub 写只分裂极小块、不污染源。
+- 语义代价：克隆后 pub 新拉的包只在 run 副本内、不回流 DevCache；但项目依赖基本稳定（git 依赖就 2 个），pub get 大概率命中已有包，影响很小。
+- 三个 Flutter 工作流统一落库，脚本 md5 `baa30ff3...`（含 CoW SDK + CoW pub-cache）。备份 `loopforge-backup/pub-cow-fix-2026-12-11/`。
+- 导出脚本已合并为一份 `flutter-sdk-prep.sh`（旧三份已移回收站）。
+
+### 11.10 三份 sdk-prep 脚本统一（2026-12-11）
+- 为什么是三份：脚本内联在工作流节点的 `script` 字段里，节点只有 `script`/`scriptLanguage`，无 `scriptRef`；DB 无共享脚本表。三个 Flutter 工作流是自包含的独立流水线，各自必须带一份完整 SDK 准备脚本——平台数据结构决定，不是有意复制。
+- 差异：`pin-delivery` 与 `pin-issue-fix` 原本 md5 完全相同；`flutter-delivery` 少了代理段（HTTPS/HTTP_PROXY、NO_PROXY、no_proxy、GIT_CONFIG HTTP/1.1）和 wrapper 里的对应 export，其余一致。
+- 判断"要不要补代理"：NO_PROXY 已排除 `pub.flutter-io.cn`/`storage.flutter-io.cn`/`.gree.com`/`loopforge.wlab.de5.net`/localhost，国内镜像与内网直连不受影响；代理只对 github 等未排除的外网生效。`flutter pub get` 若含 git 来源依赖会走 github，直连被 GFW 断 HTTP/2（脚本注释已记载该坑），pin 两个工作流正是踩过才补的。补齐无副作用。
+- 处理：以 pin-delivery 的完整脚本为标准，覆盖 flutter-delivery 的 SDK 准备节点。三份现已 md5 全一致（`f747a49dfd8934e82a0f895b204877f7`），含代理 + HTTP/1.1 + CoW。备份/回滚 `loopforge-backup/unify-sdk-prep-2026-12-11/`。
+- 坑：产物断言别直接解析 SQL 文本比对全等——`printf` 脚本里全是单引号，SQL 转义后是 `''`，解析时没还原会误报不一致；改内存断言 + 落库后回读断言。导入后必须独立回读：一次 SSH 回显显示成功但 pipestatus 取错，实际未落库，回读才发现并重放。
