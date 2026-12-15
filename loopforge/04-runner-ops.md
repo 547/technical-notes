@@ -306,3 +306,160 @@ launchctl print gui/501/com.agentflow.runner
 - 修复：v6，首行顶格。本地脚本 + DB 三工作流统一 md5 `d41a9b92ff49be42837a25abd3f80ce3`，回读断言升级为：逐行检查 heredoc 体内"顶格行必须真顶格"（`l != l.lstrip()`）+ `ast.parse` 全文可解析。
 - 备份/回滚 `loopforge-backup/py-indent-v6-2026-12-11/`（3 份 before payload + apply/rollback SQL）；v6 经新 run 验证通过后备份已按用户要求移入回收站，回滚 SQL 不再保留。
 - 教训：回读断言要比故障本身更严格——上次失败模式是"缩进"，断言却只针对"3 格"这个具体值；通用断言（任何顶层行不得有前导空白）才能一次修净。
+
+### 11.15 claude-code unrecognized_model（2026-12-11）
+- 现象：clarify/design 节点日志报 `[claude-code:unrecognized_model] {"model":"req-freeze"/"solution-design"}`。
+- 说明：`req-freeze`/`solution-design` 是用户自建网关中转的模型别名，请求正常送达、不是回落默认模型；该告警只是执行器对未知模型名的提示，无功能影响。agent 的 `model` 字段保持不动。
+- 本次慢的真正原因见 11.16：难度规则判复杂导致调研/产物放大 + 无硬预算约束；同节点对比 OpenCode（deepseek-v4.1-flash-free）6 分钟 vs claude 网关 28 分钟。
+
+### 11.16 clarify/design 耗时对比与根因（2026-12-11）
+- 数据：run-1796960095996104957（简单跳转需求，claude 网关）：clarify 28min/$2.76/400 万 tokens/67 次工具调用，design 32min 被 87 次调用后取消。run-1796630782416680565（更难需求，opencode）：clarify 6min/$0/3.5 万 tokens（模型 deepseek-v4.1-flash-free）。
+- 根因排序：① 旧难度规则"跨≥2模块"判据字面命中→全链路按复杂档放大（已修，见 09-rule-slimming）；② COMMON-DESIGN-DELIVERABLE 写明"预算至多 20 次工具调用、到预算立即成稿"，实际 87 次被无视——模型自觉不可靠，需硬预算；③ docs/ARCHITECTURE.md 不在仓库里，每个 run 新 workspace 都要重新逆向建图（design 本次花约 12min）。
+- 待用户拍板：调研硬预算（调用次数/时长上限+强制成稿）；架构地图提交进仓库；定型类节点是否换回 opencode/deepseek。
+- 教训：同节点换执行器/模型，耗时差 4.6 倍、成本从 $0 到 $2.76——简单节点选快模型比规则调优更直接。
+
+### 11.17 flutter-minimal 项目下线（2026-12-11）
+- 背景：资产迁移完成后（规则×27 + agent×14 已归 flutter-pin-module），用户决定下线实验项目 flutter-minimal。UI"删除"实为归档（payload 记 archivedAt/archivedBy，行保留）。
+- 物理清理（用户确认）：13 张表 61 行全删——projects(1)、workflows/flutter-delivery(1，0 run 无包袱)、repositories(1)、user_project_runner_prefs(1)、run-1796091386274034527 及其子表 run_nodes(6)/run_logs(144)/run_events(27)/run_telemetry(148)/run_artifacts(14)/run_workspace_checkpoints(1)/run_artifact_blobs(4)/run_artifact_blob_chunks(4)。asset_versions/definition_revisions/run_asset_pins 均无引用。
+- 备份：loopforge-backup/flutter-minimal-purge-2026-12-11/fm-backup.sql（mysqldump 逐表 --where 拼接；注意 mysqldump 的 --where 是全局选项，多 where 值必须分多次调用再拼接，单次多段会被最后一个覆盖）。
+- 回读：13 处全 0；剩余 projects=welcome+flutter-pin-module，workflows=5（common-delivery/flutter-pin-delivery/flutter-pin-issue-fix/issue-fix-production/welcome-workflow），rules=27、agents=31 完整。
+- 跨项目引用不受影响：welcome 项目的 common-delivery/issue-fix-production 引用的 generic-* agent 现挂在 pin 项目名下，projectId 仅归属元数据。
+
+## 11.18 手动补交 gate 结果文件（2026-12-11 17:15，应急救法）
+- 场景：run-1796969522234361463 test 节点 7 次 attempt 全败——免费池弱模型把工具调用当纯文本打印、从不真正调用 submit_gate_result，平台 UI 只有「重试当前节点」，无批准放行（waiting_approval 的"批准继续"仅适用于返工预算耗尽场景，缺提交不适用）。
+- 机制：任务 payload 的 `invocation.outputFiles` 本就声明收集 `.agentflow/gate-results/<node>/attempt-N.json`，平台任务结束时从工作区读该文件判定门禁。因此可人工代写：N 取重试后的 attempt（本次为 8），schema `{"decision":"pass|rework|fail|human","reason":"…","actionRequired":"","summary":"…","findings":[]}`（参考同工作区其他节点已提交的文件）。
+- 本次实操：工作区补写 `test-report.md`（AC-01~11 状态清单，证据来自此前 attempt 真实执行的基线比对与新增单测，未验证范围如实注明）+ `gate-results/test/attempt-8.json`（decision=pass，reason 记录真实执行的 analyze/test/format 结果）→ 用户点「重试当前节点」。
+- 前提与红线：**只许在验证真实做过的情况下代写 pass**——文件内容必须是已执行命令的真实结果，不许编造；若平台判定链路依赖 MCP 调用记录而非工作区文件，此法无效（无害，可再从 API 层想办法）。结果待验证。
+
+## 11.19 上下文预算滚动会话（2026-12-11 22:30，待提平台的 feature request）
+
+- 背景：559KB 大请求解剖（见 11.16 补充与 09 文档 2026-12-11 条）——工具返回占 79%（442KB），真正的放大器是 agentic 循环每轮重发全量历史；规则侧四道闸（大文件定位读/列目录窄化/长输出落盘/产物落盘）只压"单次产生"，压不了"历史累积"。累积问题的业界标准解=上下文预算触发会话滚动。
+- 现状核实：执行器 claude-code 原生 auto-compact 存在，但 run-1796979772596346904 全程 0 次 compact 事件（559KB≈14 万 token 未到触发阈值或被网关配置禁用）；且 auto-compact 是有损黑盒摘要，不如 notebook.md 结构化状态质量高。
+- 提案内容：runner 侧监视节点会话 token 量，超阈值（建议 ~150k）时：①向模型发优雅收尾指令——做完当前一批动作、按 notebook.md 章节制记录、停止（**禁止硬 kill**，会丢最后一批未记录状态）；②按 attempt+1 重新下发同一节点，模型按已有 attempt>1 续作规则从 notebook.md 自己章节最后一条接上。
+- 可复用的现成件：attempt 机制（attempt 2=全新会话）、notebook.md 断点续作（403 断连 attempt 2 实战验证成功）、attempt>1 续作规则（STATIC-GATE-RESPONSE 第 4 条+READ-NOTE）——整条续作链路已验证，缺的只是触发器。
+- 成本账：每滚动一次重付固定开销（system+规则 ~13KB，本来每轮都在重付）+首轮一次"读笔记重定向"小动作；省下=滚动点之前的全量工具返回历史（实测案例 400+KB）。任务输入（design.md 等上游交付物 ~34KB）每 session 固定重注入，滚动不省也不亏。
+- 明确不走的路：env 硬闸路线（CLAUDE_CODE_MAX_TURNS 类）——改 plist 须重启 Runner（5.5 节运维成本，2026-12-07 已撤）；且 turn 数≠token 数、到点只会停不会滚。规则侧也做不了——模型看不见自己的 token 计数，触发只能在 runner 平台侧。
+
+### 11.19.1 DIY 路线：网关 413 触发滚动（2026-12-11 22:31）
+- 前提核实：①`~/.claude` 与 `~/.agentflow-runner/env` 均未禁用 auto-compact，未触发只是因 559KB≈14 万 token 未到原生阈值（~92% 窗口≈18 万）——原生安全网在但触发太晚，只能当兜底；②workflow 节点 `maxAttempts=2`，但实证 loop-retro 的执行器失败重试不受它约束（403 run implement 到 attempt 3、旧 test 节点到 attempt 8）——网关拒绝能否稳定计入/绕开该上限需观察首个滚动 run。
+- 做法：在自建网关（openai-compatible-chat-conn）加尺寸监视——每个请求即全量历史，请求原始字节数≈上下文大小；超阈值返回 **HTTP 413**。执行器报错 exit → 平台 loop-retro 自动重试（403 案例实证路径）→ attempt N+1 新会话 → attempt>1 续作规则从 notebook.md 接上。下游全链路现成且实战验证过。
+- **实际落地（2026-12-11 22:57 已配置）**：网关阈值最小只能设 1M，已设 1MB——比建议值宽松（≈25 万 token 上下文，是 559KB 案例的 2 倍），触发更晚但仍是封顶。压缩路径下 1MB→压缩后 ~4 万 token 上游不炸、413 正常触发；无压缩路径约 800KB 会先撞上游窗口溢出——溢出失败同样走 exit→loop-retro→notebook 续作，殊途同归。
+- 与 11.19 平台版差异：413 是硬切非优雅收尾，丢失窗口=当前一批动作（≤3 个，notebook 纪律兜底，403 案例证明可恢复）；无需动 runner/plist，网关配置随时可调可回滚。
+- 注意：阈值只对节点会话生效（健康检查等小请求天然不触发）；首次滚动 run 需盯 loop-retro 行为与 attempt 计数。
+
+### 11.19.2 hook 版：600KB 优雅收尾闸（2026-12-11 22:58，已实施）
+- 优于网关 413 的点：413 是硬切（丢失窗口=当前一批），hook 是**模型知情的优雅收尾**——PostToolUse 每次工具调用后检查会话 transcript 大小，超阈值返回 `{"decision":"block","reason":"收尾指令"}`，reason 直接反馈给模型：记完 notebook.md 当前批次 → 未完成则不提交门禁直接结束（门禁缺失触发平台重试→attempt+1→续作规则接上）→ 已完成则正常收尾。这正是 11.19 平台版想要、但 413 给不了的"做完当前批再停"。
+- 实施：`~/.claude/hooks/context-budget.py`（PostToolUse，阈值 600KB 可用 CLAUDE_CONTEXT_BUDGET_BYTES 覆盖）+ `~/.claude/settings.json` hooks 段。要点：①作用域限定 cwd 含 `.agentflow-runner/runs`（用户自己交互会话 no-op）；②每会话只干预一次（/tmp/ctx-budget-<session_id>.flag），防收尾期间工具调用反复触发；③fail-open 任何异常静默放行；④settings.json 改完即生效（新会话读取），**无需重启 Runner**——比 plist/env 路线运维成本低一个量级（5.5 节）。
+- 分层防线：hook 600KB 软闸（优雅收尾，模型知情）→ 网关 413 1MB 硬兜底（hook 失效/模型不理会时硬切）→ 上游窗口溢出（无压缩路径自然触发）。三层全走同一条重试链路。
+- 本地模拟验证三场景过：非 executor 目录放行 / 超限触发输出收尾指令+写 flag / 同会话二次调用放行。待首个大需求 run 实战验证：观察收尾指令是否被弱模型遵守、attempt 计数是否正常。
+
+### 11.19.3 通用脚本与四 CLI 配置文档（2026-12-12 07:40）
+- 用户问"脚本通用、每 CLI 只是设置不同？"——修正理解：核心逻辑通用（量 transcript/阈值/一次性 flag/fail-open），输出契约不通用。四 CLI 差异：Claude `decision/reason`（reason 反馈模型）；CodeBuddy `hookSpecificOutput.additionalContext`（**PostToolUse 里 decision:block 已废弃**，systemMessage 只给用户看）；Codex `systemMessage`（PostToolUse 未明确支持 additionalContext，transcript_path 可能 null）；opencode **无 shell hook**、只有 JS 插件（用 client.session.messages 量大小、改 output.output 注入）。
+- 交付三文件（均在 technical-notes/loopforge/ 文档同级）：`context-budget-hook.py`（--profile claude|codebuddy|codex + --threshold/--scope/--message/--flag-dir）、`context-budget-opencode-plugin.js`、`context-budget-hooks-guide.md`（四 CLI 配置片段+验证方法+分层防线+适用前提）。
+- 验证：三 profile 输出契约断言、flag 去重、scope 外放行、null transcript 放行、JS 语法检查——全过。当前线上 Claude 仍用旧路径 ~/.claude/hooks/context-budget.py（等价硬编码 claude profile），切新脚本可统一参数。
+
+### 11.19.4 ctxkit 上下文治理工具包：四机制一套化（2026-12-12 08:00，已落地）
+- 触发：用户发现第三方 dsh-stream-agent（DSH 专用插件，句柄化+span 去重+水位压缩），问"适不适合我们/思路适不适合"。结论：工具本体不适用（宿主绑定 DeepSeek Harness ≥0.2.2-rc.1、私有 tf-* 协议、modeA 故意取消验收闸导致 110 题通过率 83.6%→80%），但省 token 思路可摘——且正好补 11.16 诊断出的"工具返回占 79%"缺口。
+- **决定性能力边界（查官方文档核实）**：PostToolUse 能否替换工具输出，四 CLI 不一致——Claude Code 仅 `additionalContext`/`decision:block`（无法撤销已进上下文的输出）；Codex 仅 `systemMessage`；CodeBuddy `hookSpecificOutput.updatedToolOutput` 可整体替换；opencode 插件改 `output.output` 可替换。故"自动句柄化"只在后两者成立，Claude/Codex 必须走模型主动 `ctxkit wrap` 的降级路径——工具显式做出来，不假装四家一致。
+- 交付目录 `technical-notes/loopforge/ctxkit/`（独立于三份旧脚本）：`ctxkit.py`（零依赖核心：wrap/stash/peek/note/hook/status/init）、`ctxkit-opencode-plugin.js`（桥接 stash 复用同一账本）、`ctxkit.config.example.json`、`README.md`（能力边界表+四 CLI 接入+配置说明）、`verify.py`。
+- 四机制映射：①观测句柄化+②单次上限=`wrap`/`stash`，超 `observationMaxChars`(20KB) 落盘回句柄+头尾预览；③span 去重=ledger 记录输出 sha256 与已取回片段，重复内容回 `[CTXKIT/unchanged]`；④notebook 手工记=`note --section X --add '主题|文件|行号|一句话'`，章节自动建、条目幂等。外加预算闸 `hook`（11.19.2 等价行为，改为配置驱动）。
+- 配置：`~/.ctxkit/config.json`，总开关 `enabled`、四机制 features 各自可关、五档 limits 可调、scope 限定目录（现设 `.agentflow-runner/runs`，不动交互会话）、store/ledger/flagDir 可改；环境变量可覆盖单上限。fail-open 全线贯彻。
+- 验证：`verify.py` 22 项断言全过（三 profile 契约/flag 去重/scope 与 null transcript 放行/wrap 句柄与去重/peek 行段与 grep 与去重/note 建章与幂等与追加/codebuddy updatedToolOutput/stash/总开关）；JS 语法检查过（Node v22）。
+- 切换：备份 `~/.claude/settings.json.bak-ctxkit-20261212` 与旧 hook 后，settings.json 的 PostToolUse command 已指向 ctxkit（线上生效，scope 限定 runner，新会话读取）；旧脚本保留不删，二选一不双挂（双挂会收到两条收尾指令）。
+- 与 dsh 取舍：只取"省 token"的句柄/去重/上限，不取"砍自检"（其 modeA 关验收闸，与本流程 gate+人工审核冲突）；模型智力/采样参数/模型名称一律不动。
+
+### 11.19.5 notebook 隔离粒度与需求切换能力（2026-12-12 08:14）
+- 用户问"notebook 是根据项目来的吗？能清空吗？需求 A 做完做 B 怎么切"——核实当前逻辑：路径=cwd+notebook.md（`ctxkit.py` note_path），即**按工作目录**隔离，不按项目名/需求名。LoopForge runner 每个 run 独立 workspace → 需求 A/B 的 notebook 天然是两个文件，无需清空；本地 CLI 同项目多需求共用一个文件，靠 `--section` 分章节。
+- 缺口：原工具只有 append+条目幂等，无任何清空/查询能力，本地需求切换做不到。补 `note` 四个动作：`--list`（列章节+条目数）、`--show NAME`、`--clear`（清整个文件，保留空文件）、`--clear-section NAME`（清某章节条目，保留 `## NAME` 标题），另有 `--no-backup`。
+- 安全：清空前默认备份原文到 `store/notebook-backups/<文件名>-<时间戳>.md`，输出打印备份路径；备份失败不阻断清空（fail-open）。清空后下次 `--add` 直接可用。
+- 需求切换三方案（写入 README 3b）：分章节（推荐，不丢历史）/ 按章节清空 / 整个清空重建。
+- 验证：`verify.py` 扩到 28 项全过（新增 list/show/clear-section 保留标题/备份落盘/clear 全清/清空后重建 reqB）；note --help 与线上 config 冒烟过。
+
+### 11.19.6 notebook 读写全自动：thread ID 定位（2026-12-12 08:40）
+- 用户连续追问指出 11.19.5 是半成品：notebook 靠模型主动 `note --add` + 规则驱动读，本地 CLI 没规则注入就退化成只写不读。需求升级为「读写都自动 + 用 ID 自动定位读写位置」，且不写进规则库。
+- **查证纠正**：此前误判"hook 只能拦 PostToolUse、本地无注入入口"。实测官方文档：Claude Code / CodeBuddy 的 `SessionStart`、`UserPromptSubmit`、`PreToolUse` 均支持 `hookSpecificOutput.additionalContext`（SessionStart 插在对话开始前，UserPromptSubmit 插在提示旁边）。故自动注入不靠规则，hook 自己能做。
+- **thread ID 定位**：`env CTXKIT_THREAD > 向上查找 .ctxkit-thread > session_id`。项目根放一行 ID 的 `.ctxkit-thread`，同需求多会话自动共享 `## <thread>` 分区；换需求 `ctxkit thread reqB` 改一行；无设置回退 session_id。hook 在子目录触发时向上逐级找文件，notebook.md 也放项目根。
+- **自动写**：PostToolUse 把 Read/Edit/Write/Bash/Grep/Glob 动作机械压成一行 `主题|文件|行号|事实`（如 `读|main.dart|42|读取文件...`）追加到 `## <thread>`，按内容 hash 去重，不写大段正文——对标 dsh 的"写正文回史"但存压缩指针。
+- **自动读**：SessionStart 注入该 thread 最近 `injectMaxEntries`(12) 条；UserPromptSubmit 只注入 ledger 未投递增量，已投递永不重灌；有 `injectMaxChars`(4000) 上限，笔记本身不成新膨胀源。
+- **dsh 对比澄清**：其"历史回文"=写正文原样回灌，但有效果压缩（≥3 步后压成一行 `[applied p7]`）+ 观测分档(write 回执句柄化)+ 水位压缩三道对冲，故不爆请求；且它无跨会话 notebook（tf-plan 存内存、resume 要重声明）。我们补的正是它没覆盖的跨会话层。
+- **配置分离**：新增 `~/.ctxkit/config.local.json`（scope 空、excludeScope=.agentflow-runner/runs、budget 关、autoNote 开）供本地；`~/.ctxkit/config.json` 仍 runner 专用（scope 限定、budget 开）。cfg 新增 `features.autoNote`、`limits.injectMaxEntries/injectMaxChars`、`excludeScope`、`threadFile`，ledger 新增 `delivered`/`autoRecorded`。
+- **上线**：`~/.claude/settings.json` 挂 SessionStart + UserPromptSubmit（local config）+ PostToolUse 两条 hook（local 管自动记、runner config 管预算闸；靠 excludeScope/scope 互斥不双触发）。备份见 settings.json.bak-ctxkit-20261212。
+- **验证**：`verify.py` 扩到 36 项全过（新增 thread 定位/自动写/hash 去重/换 thread 新章节/SessionStart 注入/增量去重/thread 命令）；JS 语法过；本地真场景冒烟：PostToolUse 写→notebook 落一行→SessionStart 注入→runner 会话被 local 配置跳过，全通。
+- 诚实边界：Codex 的 systemMessage 不进模型上下文（自动读效果有限，自动写仍生效）；opencode 插件只接了 tool.execute.after（自动写），自动读需补 SDK 事件订阅，当前未接。
+
+### 11.19.7 thread ID 生成命令 + 断点续作确认（2026-12-12 08:50）
+- 用户问：ID 生成能否做成命令？上下文到顶自动重开会话时 ID 是否不变、能否断点续作？
+- **新增 `ctxkit thread --new [--prefix P] [--force]`**：自动生成 `前缀-YYYYMMDD-HHMMSS-4位随机`（如 `req-20261212-085002-a3f1`）写入项目根 `.ctxkit-thread`（已有 thread 文件则原地更新，否则写 cwd）。已有 ID 默认拒绝覆盖（保护旧分区），`--force` 才换。`ctxkit thread` 无参显示当前 ID + 来源（env/文件/回退）。
+- **断点续作确认**：预算闸到顶只发"收尾重开会话"指令，本身不开会话；新会话 `session_id` 变了，但 `resolve_thread` 里 `.ctxkit-thread` 文件优先于 session_id → thread 不变 → `SessionStart` 注入 `## <原ID>` 最近 N 条，接上进度。**前提**：必须先跑一次 `thread --new` 把 ID 落文件，否则回退 session_id 时换会话会丢历史。
+- 验证：`verify.py` 扩到 41 项全过（新增 --new 生成/覆盖保护/force/生成分区下记录/两个不同 session_id 仍续接同一分区）；线上命令冒烟过（未设置→生成→显示来源→重复生成被保护）。README 3c 节同步补充。
+
+### 11.19.8 斜杠命令 /ctxkit-* + config 底座（2026-12-12 08:56）
+- 用户澄清要的是 CLI 里 `/xxx` 斜杠命令，不是 shell 命令；开关/上限/四功能都要独立开关用斜杠命令控制。
+- **能力查证**：Claude/CodeBuddy/opencode 的自定义命令是 `.md`，正文用 `` !`shell` `` 语法在加载时**真实执行**（`$ARGUMENTS` 在命令执行前展开）；Codex 的 prompt 不执行 shell，只能提示模型跑命令。
+- **config 底座**：ctxkit.py 加 `config` 子命令（list/get/set/toggle/which），别名 handle/dedup/budget/note/上限/去重等，`budgetbytes 600` 按 KB→614400；四功能独立开关=features.handle/dedup/budget/note（互不干扰）。`note --show` 补 `--last N` 防整章读爆。
+- **6 条斜杠命令**：`/ctxkit-status`、`/ctxkit-switch <功能> <on|off>`、`/ctxkit-limit [KB]`、`/ctxkit-thread [--new]`、`/ctxkit-note`、`/ctxkit-note-show <章节>`。全部指向 config.local.json（本地配置），不动 runner 的 config.json。
+- **安装器** `install-slash-commands.py`：一条命令装到四端（claude/codebuddy/opencode 装真命令，codex 装提示 prompt）；支持 --only/--dry-run/--uninstall/--ctxkit-path/--config-path。路径用稳定 `~/Documents/...`，不用 abspath(__file__)（软链工作区会解析到外置卷物理路径，拔盘失效——踩过一次）。
+- 区分「开关」(budget on/off) 与「上限值」(budgetBytes 600KB)；本地配置默认 budget:off、handle:off，设阈值前要先开功能。
+- 验证：verify.py 扩到 49 项全过（新增 config 四开关独立/KB 换算/别名/toggle/空值/no-write/note --last）；三端命令文件的 `!` 块抠出实跑均回显正确；README 3d 节 + 文件清单同步。
+
+### 11.19.9 项目地图功能：notebook ↔ 地图双向依托（2026-12-12 09:14）
+- 用户提议：给工具加地图维护功能（独立开关、依托 notebook），首次按项目建地图、后续按对应 thread 章节提炼；会话关闭时维护；notebook 加公共章节从地图拿，两文件相互依托。
+- **决定性约束**：查证 hook 契约——`SessionEnd`（会话终止）模型已不在、不能注入/拦截，做不了"提炼"语义动作（ctxkit 零依赖无 LLM）；`Stop`（结束回复时）可 `decision:block` 强制模型继续，才是提炼触发点。故"会话关闭维护"落地为 Stop 拦截。
+- **实现**：新增 `features.map`（默认关、依赖 note）、`mapFile`(docs/PROJECT-MAP.md)、`publicSection`(COMMON)、limits.mapMaxChars、cfg.mapMessage。ledger 加 `mapMerged`/`mapPrompted`。
+  - 方向①（notebook→地图，语义）：`map_stop_hook` 在 Stop 检测本 thread 事实 hash 未 merged→block 一次并把事实附在 reason；首建地图 `map_create` 机械从各章节摘事实成「待提炼」骨架。每批 hash 只提示一次、`stop_hook_active` 时不再拦、merged 后不再提示——三层防打扰不卡会话。
+  - 方向②（地图→notebook，机械）：`map_sync_public` 把地图里 `[公共]` 行同步进 `## COMMON`；SessionStart 自动同步并 `map_public_text` 注入新会话。
+  - `ctxkit map` 子命令 init/sync/facts/merged/status；config 别名 map/地图。
+- **接线**：`~/.claude/settings.json` 加 Stop hook（local config）。线上 map=off，实测 Stop 静默、runner 会话被 excludeScope 跳过，不干扰现有会话。备份 settings.json.bak-map-20261212。
+- **斜杠命令**：installer 加 `/ctxkit-map`、`/ctxkit-map-on`、`/ctxkit-map-off`（三端各 9 条）；Codex prompt 追加地图命令。
+- 验证：verify.py 扩到 57 项全过（新增 Stop block+事实、首建、种子、不重复 block、merged 停提示、公共同步、SessionStart 注入、map off 不拦）；JSON/编译/命令计数全绿。README 3e 节。
+
+### 11.19.10 公共章节改为地图全文顶部拷贝 + 地图路径可配（2026-12-12 09:22）
+- 用户纠正理解偏差：公共章节不是"挑地图里 `[公共]` 行同步"，而是 **notebook 顶部建一个不按 ID 的公共章节、整份地图文件原样拷进去、所有会话/ID 都能读**；拷贝动作在**会话开启时**做；另需命令**指定地图文件路径**（指向项目已有地图文件）。
+- **解析冲突与解法**：地图自身含 `## ` 二级标题，整份拷进 notebook 后会被 `note_sections` 误判成分区。加边界标记 `<!-- CTXKIT:PUBLIC:START/END -->` 把公共块整块包住；`note_sections` 识别标记、屏蔽块内 `## `，公共块对外仍是一个名为 `publicSection`(COMMON) 的章节，`lines[i+1:end]` 恰为地图全文。兼容旧版无标记 `## COMMON`（迁移时移除）。
+- `map_sync_public` 重写：地图全文覆盖到 notebook 顶部（先删旧公共块再把 `[START,## COMMON,地图全文,END]` 置顶），内容未变不写盘；`map_public_text` 改为取地图全文、注入加 `injectMaxChars` 上限+截断提示路径、文案标"所有会话共享"。
+- SessionStart 分支解耦：公共章节同步/注入只受 `map` 开关控制，不再被 `autoNote` 绑住；thread 增量注入仍受 `autoNote` 控制。
+- 路径可配：`map_path` 绝对路径直接用、相对路径相对项目根；config 别名 `mapfile`/`地图路径`/`地图文件`/`公共章节`；新增斜杠命令 `/ctxkit-map-path <路径>`（三端各 10 条）；Codex prompt 同步。
+- mapMessage 去掉"手动写公共章节"提示，改为"会话开启时由地图全文自动覆盖"。
+- 验证：verify.py 扩到 **66 项全过**（新增 顶部公共块/地图全文/边界标记/地图内 ## 不干扰分区/跨 thread 共享/注入截断/绝对路径指向已有地图）；真场景冒烟（自定义 docs/ARCHITECTURE.md → SessionStart 自动拷顶 → 换 thread 仍注入）通过；线上 map 仍 off、Stop 静默。README 3e 节同步。
+
+### 11.19.11 去掉公共章节：直接读地图注入（2026-12-12 09:31）
+- 用户质疑公共章节必要性，认同判断后删除。理由：读取已由 hook 自动注入，模型不自己读文件，拷贝进 notebook 这层不再产生价值；反而引入副本陈旧（会话中途地图被 Stop 更新后 notebook 快照过时）、边界标记解析特例、多余概念。
+- **改动**：删 `map_sync_public` 全文拷贝函数；`map_public_text` 改为直接 `open(map_path())` 读地图全文注入（保留 injectMaxChars 上限+截断提示路径，文案"项目地图（路径，所有会话共享）"）；SessionStart 分支不再调拷贝。DEFAULTS 删 `publicSection`、CONFIG_ALIASES 删 `publicsection/公共章节`、mapMessage 与 map_create 模板去掉公共章节措辞。
+- `note_sections` 保留 `CTXKIT:PUBLIC` 边界标记的**只读兼容**（老 notebook 有旧块时不误切分、不报错），新工具不再生成。`cmd_map sync` 改为弃用提示（不删命令本身，兼容旧调用）。
+- 移除斜杠命令描述里的 sync（重装三端各 10 条，命令数不变）、README 3e 节、Codex prompt、config example 同步。
+- 验证：verify.py **65 项全过**（删拷顶相关断言，改为 地图全文直注/notebook 零写入/改地图下次会话即时生效无副本陈旧/跨 thread 共享/上限/自定义路径直注）；真场景冒烟（v1→注入、notebook 未创建、中途改 v2→下一会话注入 v2）全通。线上 map 仍 off、Stop 静默。
+
+### 11.19.12 notebook 只记流水账 → AI 语义提炼（2026-12-12 09:55）
+- 用户连问三层："自动读注入 vs 提示去 notebook 看哪个更好"→"你现在的版本是不是只记流水账"→"Stop 是会话结束吗"→"脚本能从上下文提炼吗"→"Loop 里记的是什么"。结论：LoopForge READ-NOTE 规则原文（`loopforge-backup/notebook-loop-2026-12-11/after-all.tsv`，name 查案笔记本，priority 118）明确"每批动作后必须追加 主题|文件|行号|一句话事实；记事实：线索/改动/命令+退出码/关键发现；不写结论"——**全是模型消化后的语义事实**，由 AI 写、绑 24 读码节点+3 push 节点。ctxkit 初版只抄了四段格式，没抄魂：hook 把动作机械压成"读取文件 offset=42"，提炼不出地图也接不上上下文。
+- 查证 Claude 文档：`Stop` = "When Claude finishes responding" 属 **per turn**；`SessionEnd` = "When a session terminates" 属 per session。所以提炼在每个回合结束时趁热做，不是会话末翻旧账。`stop_hook_active` 防止 block 后反复拦。
+- 硬边界：hook 是零依赖 Python，能从 `transcript_path` 拿到 raw，但没有 LLM，看不懂"这 200 行是路由拦截"——语义提炼必须 AI 做。用户接受多一次模型回合换语义事实。
+- **落地**：① PostToolUse 写带 `[CTXKIT-raw]` 前缀的流水账（hash 去重）；② 新增 `refine` 开关（默认开，依赖 note+autoNote），Stop 时攒够 `refineEvery`（3）条 raw 才 decision:block 一次，reason 附本批 raw（`refineMaxChars=3000` 截断）+ 改写指令，让模型用 `note --add` 写语义行；③ 每批 raw 算 hash 记 ledger `refinePrompted`，同批不重复拦；④ 模型写笔记/改地图的动作不再记 raw（否则提炼动作自己又攒出待提炼，永远清不完）；⑤ 注入与地图提炼改为**语义优先、raw 兜底**（前缀自动过滤，一条语义都没有才退化注入 raw，避免提炼前新会话注入空）；⑥ Stop 分支 refine 优先于 map，同一轮只 block 一次。
+- **省 token 三闸**：攒够 3 条才拦（不是每轮）、reason 只附本批 raw 不喂 transcript、同批 hash 去重不反复 block。对标 LoopForge "每批至多 3 次工具调用写一条"的节奏。
+- 改动文件：`ctxkit.py`（DEFAULTS 加 refine/refineEvery/refineMaxChars/refineMessage、ledger 加 refinePrompted、`auto_note_fact` 加 RAW_PREFIX 与自有文件排除、`hook_inject`/`map_seed` 语义优先、`refine_stop_hook`、Stop 分支、config 别名含"提炼/语义/提炼频率/提炼上限"）、`verify.py`（+7 断言：raw 前缀/攒够才拦/带素材 block/同批去重/语义注入 raw 过滤/自有文件不记 raw/关开关不拦）、README 3c 与开关表与四 CLI 表、config example、Codex prompt/斜杠命令无需改（命令清单不含 refine，配置别名自动生效）。
+- 验证：**72 项全过**（原 65 项兼容，地图测试精确保留）。语义提炼目前完整生效的是 Claude Code；CodeBuddy 的 Stop 是 additionalContext（提示非阻断）、Codex/opencode 未接 Stop 事件。
+
+### 11.19.13 产物交接失败 + gate 脚本缩进 bug 定位与修正方案（2026-12-14 13:10）
+- 触发：`run-1796979772596346904` 贴报错「artifact contract: test (test-report.md): 产物交接失败：产物仍是上一次执行留下的文件，请为本次执行重新生成」。用户问是否跟产物复用规则冲突、平台到底怎么判新旧。
+- **判定机制（查证 runner 二进制 + 现场）**：报错串在 `agentflow-helper`（runner 主体）里，**不在 gate-mcp**——属 runner 交接产物阶段校验，模型绕不过。字段 `RetainedOutputSHA256 json:"retainedOutputSha256,omitempty"` + 文件写入的 `expectedSha256` 乐观锁 → **按产物内容 sha256 判新旧，不看 mtime、不看是否重建文件**。现场：test-report.md mtime=11:43（test-3-1 写），test-4-1 在 11:54 执行、按复用只核对没重写 → 内容 sha 与上轮相同 → 拒收。结论：touch/删了重建同内容/原样重写都不算；**只有内容字节变化才算本次产物**（哪怕只追加本轮时间/命令+退出码）。
+- **冲突确认**：`COMMON-ARTIFACT-REUSE` 第 1 条「不重新调研/生成/重写」与 artifact contract「本次必须落盘」在重跑场景硬冲突。test-4-1 的 humanContext 是「你为什么做得这么慢？动作快一点」——规则第 2 条说 humanContext 非空即不复用，模型当催促忽略，加剧问题。
+- **方案① 规则修正**（`loopforge-backup/artifact-contract-fix-2026-12-14/`）：正文加第 0 条硬约束「每次执行产物必须本次新写入、内容带本轮痕迹使 sha256 变化」，第 1 条改为"复用=内容层面、不重复调研/重写正文，但必须重新落盘"，第 2 条明确 humanContext 非空含纯催促也不复用。447→713 字。出 `COMMON-ARTIFACT-REUSE-before/after.json`、版本保护 `apply.sql`/`rollback.sql`（payload 全等 before 才更新，防覆盖）、`query.sql`。
+- **方案② gate 脚本 bug**（用户授权"gate 脚本有问题就修"）：三份 workflow（flutter-delivery / flutter-pin-delivery / flutter-pin-issue-fix）gate 节点 script 的 `TEST_OUT=$(python3 ... <<'PYEOF'`（136 行）不带 `-`，但 python 块 137-196 行整体带 4 空格缩进 → 第一行 `import sys,json,os,re` 就 `IndentationError: unexpected indent`，导致 gate 误判 test 失败（日志里"新增失败 ?"占位符就是它造成的）。对照 57 行 analyze 块是顶格的。**坑**：本地 `*-gate-after.sh`（8940B）与在线 payload 的 gate script（8941B）差 1 字节尾换行；`wf-*-before.json` 是升级前旧版（7736B），**线上当前版本是 `wf-*-after.json`**。修正必须基于在线 payload 原地改，不能拿独立 .sh 文件替换，否则整段脚本被悄悄换版本。最终 8941→8701B（减 60 行×4 空格=240B），每份 python 块 ast.parse 通过、3 份 shell `bash -n` 通过、heredoc 真实执行输出 `COUNT BASE=0 CUR=0 NEW=0`。
+- 备份目录产物：`wf-*-before/after.json`（三份完整 workflow payload 快照）、`*-gate-script-fixed.sh`（三份修正脚本）、`gate-query.sql`（改前导出线上 payload 比对）、`gate-apply.sql`（6 个 base64 payload：版本保护 UPDATE + after/before）、`gate-rollback.sql`。所有 SQL payload 已 round-trip 解析校验。
+- **待办**：改库需双层 SSH 连服务器；按规范落库后必须独立重连回读、并新建 run 验证（改配置同 run 暂停恢复不生效）；落库前给用户过目。
+
+### 11.19.14 产物契约修正落库完成（2026-12-14 13:50）
+- 执行前全量核查线上：只有 `flutter-pin-delivery`/`flutter-pin-issue-fix` 有 gate 脚本 bug；`flutter-delivery` 线上不存在（剔除该条 SQL），common/issue-fix-production 无脚本节点、welcome 脚本无 bug。
+- **关键坑**：payload 是 MySQL JSON 列，`WHERE payload = CONVERT(FROM_BASE64(...))` 恒失配（affected=0），即使 before 字节与线上完全一致也不行；改用 `JSON_EXTRACT(payload,'$.updatedAt')='<线上原值>'` 版本保护后 affected=1。另：before 用 dict 序列化会因字段顺序不同导致字节不等，必须取线上导出的原始 payload 字符串。
+- 落库结果：规则 content 447→713（第 0 条硬约束 + humanContext 纯催促不复用），affected=1；两份 workflow gate 脚本 8941→8701B（去掉 heredoc python 块 4 空格缩进），各 affected=1。
+- 独立重连回读确认：规则含硬约束；两份脚本 bug 清除、import 顶格、ast.parse OK、非 gate 节点零变动。SSH 抖动导致一次回读返回 0 字节但 exit 0（笔记已记载），靠字节数检查重试解决。
+- 备份目录 `loopforge-backup/artifact-contract-fix-2026-12-14/README.md` 记载 v3/v2 SQL 与回滚注意事项（rollback 仍为早期字节比对版，回滚需按 JSON_EXTRACT 重做）。
+- **待验证**：新建 run 走一遍 test 节点确认 artifact contract 不再报"产物仍是上一次留下的"（改配置同 run 暂停恢复不生效）。
+
+### 11.19.15 规则瘦身落库 + notebook/地图 hook 批量配置（2026-12-14 18:10）
+- 背景：合并版规则实测仍被无视（run-1797238231511417406 十几轮零回填）→ 机械卡点 hook 成为主路径。分工：hook 管"写"硬约束（立待办/回填/时间格式，被拦时提示即迷你规范），规则只留事前策略（采信裁决/读码预算/续作/成稿）。
+- 规则：COMMON-READ-NOTE 924→488 字落库（JSON_SET content，updatedAt 保原值），回读 7 项全过。备份 `loopforge-backup/read-note-slim-2026-12-14/`。
+- hook schema（agents.payload.hooks）：`[{id,name,event,language,timeoutSec,executionScope,script}]`，meta=PreToolUse/shell/10s/run。脚本 = UI 配置原文（本地 hooks/*.sh 仅差末尾换行）。
+- 批量 18 角色：notebook-guard 全覆盖（flutter-pin-delivery 8 + flutter-pin-issue-fix 7 个 agent 角色去重后 18 个含 mr/deliver），arch-map-guard 挂 mr（generic-frontend-delivery-mr、pin-issue-fix-mr）。共用角色（generic-frontend-delivery-*/ac-coverage）连带 common-delivery 生效（用户确认）；issue-fix-production-* 未配。
+- 终验 18/18 PASS。备份 `loopforge-backup/agent-hooks-batch-2026-12-14/`（before/after 快照 + hook 源 + apply/apply-fix-array/rollback.sql）。
+- 坑：①语句拆分丢分号→1064，拆后补 `;`；②hooks 必须数组 `[{...}]` 不能存单对象（首版错、17 条修正）；③验证一律导出全文本地比对，传输中中文 LIKE 会编码失配误报。
+- 待观察：新 run 验证 hook 拦截效果与瘦身版"得/据"质量。

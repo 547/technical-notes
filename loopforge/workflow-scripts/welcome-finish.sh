@@ -1,0 +1,1 @@
+printf '# 验收完成\n\n审批已通过，执行成功恢复。\n' > completed.md

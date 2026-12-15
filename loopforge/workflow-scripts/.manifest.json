@@ -1,0 +1,44 @@
+[
+  {
+    "file": "flutter-sdk-prep.sh",
+    "sha256": "686d752df1f825c3a99df7decfa57b48beb995ba3f6d662c79f20ecf9d9ed009",
+    "bytes": 7779,
+    "usedBy": [
+      "flutter-pin-delivery/flutter-sdk-prep",
+      "flutter-pin-issue-fix/flutter-sdk-prep"
+    ],
+    "fileBytes": 9171,
+    "chars": 7779
+  },
+  {
+    "file": "gate.sh",
+    "sha256": "5e93b9f7dc2adc90db23093598cbac8411bdfbfa39e1d7c2dc4868731c180064",
+    "bytes": 8701,
+    "usedBy": [
+      "flutter-pin-delivery/gate",
+      "flutter-pin-issue-fix/gate"
+    ],
+    "fileBytes": 10696,
+    "chars": 9302
+  },
+  {
+    "file": "welcome-finish.sh",
+    "sha256": "088c557cf18873cdd977f449cfe5c9a7ef19cafe5394645ea6922169616ecccb",
+    "bytes": 49,
+    "usedBy": [
+      "welcome-workflow/finish"
+    ],
+    "fileBytes": 83,
+    "chars": 49
+  },
+  {
+    "file": "welcome-prepare.sh",
+    "sha256": "1405cf1f64c78bef83845b37533acb61a9eec80bd24dfa38fbf2c46b307f4ffd",
+    "bytes": 94,
+    "usedBy": [
+      "welcome-workflow/prepare"
+    ],
+    "fileBytes": 152,
+    "chars": 94
+  }
+]

@@ -1,0 +1,71 @@
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "sk-3853c0aa512e350d-631b04-de8f6f20",
+    "ANTHROPIC_BASE_URL": "https://ai.wlab.de5.net",
+    "ANTHROPIC_MODEL": "code-dev",
+    "ANTHROPIC_SMALL_FAST_MODEL": "auto/best-fast",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_EFFORT_LEVEL": "high",
+    "ENABLE_TOOL_SEARCH": "true"
+  },
+  "permissions": {
+    "defaultMode": "auto"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/momo/Documents/work/codes/technical-notes/loopforge/ctxkit/ctxkit.py --config /Users/momo/.ctxkit/config.local.json hook --profile claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/momo/Documents/work/codes/technical-notes/loopforge/ctxkit/ctxkit.py --config /Users/momo/.ctxkit/config.local.json hook --profile claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/momo/Documents/work/codes/technical-notes/loopforge/ctxkit/ctxkit.py --config /Users/momo/.ctxkit/config.local.json hook --profile claude",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 /Users/momo/Documents/work/codes/technical-notes/loopforge/ctxkit/ctxkit.py --config /Users/momo/.ctxkit/config.json hook --profile claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/momo/Documents/work/codes/technical-notes/loopforge/ctxkit/ctxkit.py --config /Users/momo/.ctxkit/config.local.json hook --profile claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "model": "code-dev",
+  "theme": "dark",
+  "hasCompletedOnboarding": true,
+  "includeCoAuthoredBy": false
+}

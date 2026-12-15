@@ -1,0 +1,34 @@
+{
+  "enabled": true,
+  "scope": "",
+  "excludeScope": "",
+  "features": {
+    "handle": true,
+    "dedup": true,
+    "note": true,
+    "budget": true,
+    "autoNote": true,
+    "refine": true,
+    "map": false
+  },
+  "limits": {
+    "observationMaxChars": 20000,
+    "peekMaxChars": 12000,
+    "previewLines": 8,
+    "previewChars": 3000,
+    "budgetBytes": 614400,
+    "injectMaxEntries": 12,
+    "injectMaxChars": 4000,
+    "refineEvery": 3,
+    "refineMaxChars": 3000,
+    "mapMaxChars": 8000
+  },
+  "store": "~/.ctxkit/obs",
+  "ledger": "~/.ctxkit/ledger.json",
+  "flagDir": "~/.ctxkit/flags",
+  "notebook": "notebook.md",
+  "threadFile": ".ctxkit-thread",
+  "mapFile": "docs/PROJECT-MAP.md",
+  "budgetMessage": "上下文预算已到上限（会话记录 {kb}KB > 预算 {budget_kb}KB）：立即停止常规工作并收尾，不要再开始新的任务步骤。执行：1) 把当前批次的事实与进度以「主题|文件|行号|一句话」追加进 notebook.md 自己章节；2) 任务未完成——不提交门禁结果，直接结束会话（门禁缺失会触发平台重试，下一会话按续作规则从 notebook.md 最后一条记录接上，不会重做）；3) 任务确已完成——正常提交收尾。",
+  "wrapHint": "[CTXKIT] 输出 {chars} 字符，超过上限 {limit}，已落盘为句柄 {handle}。预览：\n--- preview ---\n{preview}\n--- end preview ---\n按需取回：ctxkit peek {handle} --lines 1-{n}；定位用 ctxkit peek {handle} --grep '关键词'。不要重跑原命令，也不要整份取回。"
+}
